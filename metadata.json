@@ -1,0 +1,6 @@
+{
+  "name": "Zindagi Hub",
+  "description": "Mobile-first lifestyle super-app featuring Zindagi AI (bilingual Hindi & English assistant), Zindagi Play (60+ quizzes & brain games), and Zindagi Daily (tasks, habits, notes, expenses & reminders).",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

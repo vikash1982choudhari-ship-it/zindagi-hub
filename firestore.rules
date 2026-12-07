@@ -1,0 +1,402 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection health probe document (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // 2. Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidDateTimeStr(dt) {
+      return dt is string && dt.size() == 16 && dt.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}$');
+    }
+
+    // 3. Entity validation blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'language', 'currency', 'browserNotifications',
+          'playerName', 'totalXp', 'gamesPlayed', 'dailyStreak',
+          'bestScores', 'recentHistory', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'language', 'currency', 'browserNotifications',
+          'playerName', 'totalXp', 'gamesPlayed', 'dailyStreak', 'lastDailyDate',
+          'bestScores', 'recentHistory', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && data.language in ['en', 'hi']
+        && data.currency in ['INR', 'USD', 'EUR', 'GBP']
+        && data.browserNotifications is bool
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && data.totalXp is int && data.totalXp >= 0 && data.totalXp <= 10000000
+        && data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000
+        && data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 10000
+        && (!('lastDailyDate' in data) || data.lastDailyDate == null || isValidDateStr(data.lastDailyDate))
+        && data.bestScores is map
+        && data.bestScores.keys().hasAll(['quiz', 'daily', 'memory', 'math', 'word', 'pattern'])
+        && data.bestScores.keys().hasOnly(['quiz', 'daily', 'memory', 'math', 'word', 'pattern'])
+        && data.bestScores.quiz is int && data.bestScores.quiz >= 0 && data.bestScores.quiz <= 5000
+        && data.bestScores.daily is int && data.bestScores.daily >= 0 && data.bestScores.daily <= 5000
+        && data.bestScores.memory is int && data.bestScores.memory >= 0 && data.bestScores.memory <= 5000
+        && data.bestScores.math is int && data.bestScores.math >= 0 && data.bestScores.math <= 5000
+        && data.bestScores.word is int && data.bestScores.word >= 0 && data.bestScores.word <= 5000
+        && data.bestScores.pattern is int && data.bestScores.pattern >= 0 && data.bestScores.pattern <= 5000
+        && data.recentHistory is list && data.recentHistory.size() <= 25
+        && (data.recentHistory.size() == 0 || data.recentHistory[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, userId, taskId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'title', 'priority', 'category', 'dueDate', 'completed', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'title', 'priority', 'category', 'dueDate', 'completed', 'clientCreatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == taskId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.priority in ['high', 'medium', 'low']
+        && data.category in ['work', 'personal', 'health', 'study']
+        && isValidDateStr(data.dueDate)
+        && data.completed is bool
+        && (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHabit(data, userId, habitId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'name', 'targetDaysPerWeek', 'completedDates', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'name', 'targetDaysPerWeek', 'completedDates', 'clientCreatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == habitId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.targetDaysPerWeek is int && data.targetDaysPerWeek >= 1 && data.targetDaysPerWeek <= 7
+        && data.completedDates is list && data.completedDates.size() <= 366
+        && (data.completedDates.size() == 0 || isValidDateStr(data.completedDates[0]))
+        && (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data, userId, expenseId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'type', 'amount', 'category', 'note', 'date', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'type', 'amount', 'category', 'note', 'date', 'clientCreatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == expenseId
+        && data.type in ['expense', 'income']
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.category in ['food', 'transport', 'bills', 'shopping', 'health', 'salary', 'other']
+        && data.note is string && data.note.size() <= 200
+        && isValidDateStr(data.date)
+        && (!('clientCreatedAt' in data) || (data.clientCreatedAt is string && data.clientCreatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data, userId, noteId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'title', 'content', 'category', 'pinned', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == noteId
+        && data.title is string && data.title.size() <= 120
+        && data.content is string && data.content.size() <= 8000
+        && (data.title.size() > 0 || data.content.size() > 0)
+        && data.category in ['idea', 'journal', 'study', 'quick']
+        && data.pinned is bool
+        && (!('clientUpdatedAt' in data) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReminder(data, userId, reminderId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'title', 'dateTime', 'repeat', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'title', 'dateTime', 'repeat', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == reminderId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && isValidDateTimeStr(data.dateTime)
+        && data.repeat in ['once', 'daily', 'weekly']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiThread(data, userId, threadId) {
+      return data.keys().hasAll([
+          'userId', 'id', 'title', 'mode', 'messages', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'id', 'title', 'mode', 'messages', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.id == threadId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.mode in ['chat', 'writer', 'translator', 'study', 'planner']
+        && data.messages is list && data.messages.size() <= 60
+        && (data.messages.size() == 0 || data.messages[0] is map)
+        && (!('clientUpdatedAt' in data) || (data.clientUpdatedAt is string && data.clientUpdatedAt.size() <= 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data) {
+      return data.keys().hasAll(['userId', 'playerName', 'game', 'score', 'accuracy', 'language', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'playerName', 'game', 'score', 'accuracy', 'language', 'createdAt'])
+        && data.userId == request.auth.uid
+        && data.playerName is string && data.playerName.size() >= 1 && data.playerName.size() <= 24
+        && data.game in ['quiz', 'daily', 'memory', 'math', 'word', 'pattern']
+        && data.score is int && data.score > 0
+        && (
+          (data.game == 'quiz' && data.score <= 3500)
+          || (data.game == 'daily' && data.score <= 600)
+          || (data.game == 'memory' && data.score <= 5000)
+          || (data.game == 'math' && data.score <= 3000)
+          || (data.game == 'word' && data.score <= 300)
+          || (data.game == 'pattern' && data.score <= 400)
+        )
+        && data.accuracy is int && data.accuracy >= 0 && data.accuracy <= 100
+        && data.language in ['en', 'hi']
+        && data.createdAt == request.time;
+    }
+
+    // 4. User Profile & Subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['language', 'currency', 'browserNotifications', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'playerName', 'totalXp', 'gamesPlayed', 'dailyStreak', 'lastDailyDate', 'bestScores', 'recentHistory', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'language', 'currency', 'browserNotifications', 'playerName',
+            'totalXp', 'gamesPlayed', 'dailyStreak', 'lastDailyDate', 'bestScores', 'recentHistory', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && isValidTask(incoming(), userId, taskId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(taskId)
+          && isVerifiedOwner(userId)
+          && isValidTask(incoming(), userId, taskId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'priority', 'category', 'dueDate', 'completed', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isVerifiedOwner(userId);
+      }
+
+      match /habits/{habitId} {
+        allow get: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(habitId)
+          && isVerifiedOwner(userId)
+          && isValidHabit(incoming(), userId, habitId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(habitId)
+          && isVerifiedOwner(userId)
+          && isValidHabit(incoming(), userId, habitId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['completedDates', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'targetDaysPerWeek', 'completedDates', 'updatedAt'])
+          )
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(habitId) && isVerifiedOwner(userId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(expenseId)
+          && isVerifiedOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(expenseId)
+          && isVerifiedOwner(userId)
+          && isValidExpense(incoming(), userId, expenseId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'amount', 'category', 'note', 'date', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isVerifiedOwner(userId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(noteId)
+          && isVerifiedOwner(userId)
+          && isValidNote(incoming(), userId, noteId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(noteId)
+          && isVerifiedOwner(userId)
+          && isValidNote(incoming(), userId, noteId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'category', 'pinned', 'clientUpdatedAt', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(noteId) && isVerifiedOwner(userId);
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(reminderId)
+          && isVerifiedOwner(userId)
+          && isValidReminder(incoming(), userId, reminderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(reminderId)
+          && isVerifiedOwner(userId)
+          && isValidReminder(incoming(), userId, reminderId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'dateTime', 'repeat', 'active', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(reminderId) && isVerifiedOwner(userId);
+      }
+
+      match /aiThreads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isVerifiedOwner(userId) && userProfileExists(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(threadId)
+          && isVerifiedOwner(userId)
+          && isValidAiThread(incoming(), userId, threadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+        allow update: if isValidId(userId) && isValidId(threadId)
+          && isVerifiedOwner(userId)
+          && isValidAiThread(incoming(), userId, threadId)
+          && incoming().userId == existing().userId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'mode', 'messages', 'clientUpdatedAt', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+        allow delete: if isValidId(userId) && isValidId(threadId) && isVerifiedOwner(userId);
+      }
+    }
+
+    // 5. Public Leaderboard (non-PII high scores)
+    match /leaderboard/{entryId} {
+      allow get: if isValidId(entryId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(entryId)
+        && isVerifiedUser()
+        && isValidLeaderboardEntry(incoming())
+        && userProfileExists(request.auth.uid)
+        && incoming().playerName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.playerName;
+      allow update, delete: if false;
+    }
+  }
+}
